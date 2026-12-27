@@ -1,0 +1,125 @@
+-- =====================================================================
+-- Medidas DAX — Painel de Recebimento (projeto de estudo, dados fictícios)
+-- Como usar: no Power BI Desktop, crie uma tabela vazia "_Medidas"
+-- (Modelagem > Nova tabela > _Medidas = {1}, depois apague a coluna)
+-- e cole cada medida com Modelagem > Nova medida, uma por vez.
+-- Cada medida tem equivalente em src/kpis.py, validado por tests/test_kpis.py.
+-- Formatos sugeridos estão no comentário de cada medida.
+-- =====================================================================
+
+-- Formato: número inteiro, separador de milhar
+Total Visitas =
+DISTINCTCOUNT ( fato_recebimentos[id_visita] )
+
+-- Formato: número inteiro, separador de milhar
+Total Linhas SKU =
+COUNTROWS ( fato_recebimentos )
+
+-- Formato: número inteiro, separador de milhar
+Pallets Esperados =
+SUM ( fato_recebimentos[pallets_esperados] )
+
+-- Formato: número inteiro, separador de milhar
+Pallets Recebidos =
+SUM ( fato_recebimentos[pallets_recebidos] )
+
+-- Divergência líquida: faltas e sobras se cancelam. Formato: inteiro com sinal
+Divergência Pallets (líquida) =
+[Pallets Recebidos] - [Pallets Esperados]
+
+-- Divergência absoluta linha a linha: falta e sobra NÃO se cancelam.
+-- É esta que mede o tamanho do problema de conferência.
+Pallets Divergentes (abs) =
+SUMX (
+    fato_recebimentos,
+    ABS ( fato_recebimentos[pallets_recebidos] - fato_recebimentos[pallets_esperados] )
+)
+
+-- Formato: percentual, 2 casas
+Taxa Divergência Pallets % =
+DIVIDE ( [Pallets Divergentes (abs)], [Pallets Esperados] )
+
+-- Linha divergente = pallets OU caixas diferentes do esperado
+Linhas Divergentes =
+COUNTROWS (
+    FILTER (
+        fato_recebimentos,
+        fato_recebimentos[pallets_recebidos] <> fato_recebimentos[pallets_esperados]
+            || fato_recebimentos[caixas_recebidas] <> fato_recebimentos[caixas_esperadas]
+    )
+)
+
+-- Formato: percentual, 2 casas
+% Linhas Divergentes =
+DIVIDE ( [Linhas Divergentes], [Total Linhas SKU] )
+
+-- No prazo = recebido na data prevista ou antes. Formato: percentual, 2 casas
+% No Prazo =
+DIVIDE (
+    COUNTROWS (
+        FILTER (
+            fato_recebimentos,
+            fato_recebimentos[data_recebimento] <= fato_recebimentos[data_prevista]
+        )
+    ),
+    [Total Linhas SKU]
+)
+
+-- Atraso médio em dias (negativo = antecipado). Formato: decimal, 2 casas
+Atraso Médio (dias) =
+AVERAGEX (
+    fato_recebimentos,
+    DATEDIFF ( fato_recebimentos[data_prevista], fato_recebimentos[data_recebimento], DAY )
+)
+
+-- Formato: decimal, 1 casa, sufixo "min" no título do cartão
+Tempo Médio Conferência (min) =
+AVERAGE ( fato_recebimentos[tempo_conferencia_min] )
+
+-- Custo de frete rateado por linha de SKU (fictício). Formato: moeda R$
+Custo Frete Total =
+SUM ( fato_recebimentos[custo_frete_brl] )
+
+-- Formato: moeda R$
+Custo por Pallet Recebido =
+DIVIDE ( [Custo Frete Total], [Pallets Recebidos] )
+
+SKUs Distintos =
+DISTINCTCOUNT ( fato_recebimentos[id_sku] )
+
+Fornecedores Ativos =
+DISTINCTCOUNT ( fato_recebimentos[id_fornecedor] )
+
+-- ---------------------------------------------------------------------
+-- Inteligência de tempo. Exige dim_data marcada como tabela de datas
+-- (Modelagem > Marcar como tabela de datas > coluna dim_data[data])
+-- e relacionamento ativo dim_data[data] -> fato_recebimentos[data_recebimento].
+-- ---------------------------------------------------------------------
+
+Pallets Recebidos Mês Anterior =
+CALCULATE ( [Pallets Recebidos], DATEADD ( dim_data[data], -1, MONTH ) )
+
+-- Formato: percentual, 1 casa
+Variação Pallets MoM % =
+DIVIDE ( [Pallets Recebidos] - [Pallets Recebidos Mês Anterior],
+         [Pallets Recebidos Mês Anterior] )
+
+% No Prazo Mês Anterior =
+CALCULATE ( [% No Prazo], DATEADD ( dim_data[data], -1, MONTH ) )
+
+-- Média móvel de 3 meses da taxa de divergência (para a linha de tendência)
+Taxa Divergência Média 3M % =
+AVERAGEX (
+    DATESINPERIOD ( dim_data[data], MAX ( dim_data[data] ), -3, MONTH ),
+    CALCULATE ( [Taxa Divergência Pallets %] )
+)
+
+-- Ranking simples para a tabela de fornecedores (1 = maior divergência)
+Rank Fornecedor Divergência =
+RANKX (
+    ALLSELECTED ( dim_fornecedor[fornecedor] ),
+    [Taxa Divergência Pallets %],
+    ,
+    DESC,
+    DENSE
+)
